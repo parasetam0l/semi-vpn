@@ -808,6 +808,15 @@ private struct RoutedList: View {
             if !items.isEmpty {
                 Button("Turn On") { setEnabled(items, true) }
                 Button("Turn Off") { setEnabled(items, false) }
+                if kind == .apps {
+                    let urls = items.compactMap { id -> URL? in
+                        guard let path = model.addedApps[id]?.path,
+                              FileManager.default.fileExists(atPath: path) else { return nil }
+                        return URL(fileURLWithPath: path)
+                    }
+                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting(urls) }
+                        .disabled(urls.isEmpty)
+                }
                 Divider()
                 Button(items.count == 1 ? "Remove…" : "Remove \(items.count)…", role: .destructive) {
                     request(remove: items)

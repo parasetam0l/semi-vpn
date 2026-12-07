@@ -746,7 +746,11 @@ private struct RoutedList: View {
         let apps = model.sortedApps
         let text = query.trimmingCharacters(in: .whitespaces)
         guard !text.isEmpty else { return apps }
-        return apps.filter { $0.name.localizedCaseInsensitiveContains(text) || $0.bundleIdentifier.localizedCaseInsensitiveContains(text) }
+        return apps.filter {
+            $0.name.localizedCaseInsensitiveContains(text)
+                || $0.id.localizedCaseInsensitiveContains(text)
+                || $0.signingIdentifier.localizedCaseInsensitiveContains(text)
+        }
     }
 
     private var filteredDomains: [String] {
@@ -761,9 +765,9 @@ private struct RoutedList: View {
             if kind == .apps {
                 let apps = filteredApps
                 ForEach(apps) { app in
-                    AppListRow(app: app) { request(remove: [app.bundleIdentifier]) }
+                    AppListRow(app: app) { request(remove: [app.id]) }
                         .modifier(RowDivider(shown: app.id != apps.last?.id))
-                        .tag(app.bundleIdentifier)
+                        .tag(app.id)
                 }
             } else {
                 let domains = filteredDomains
@@ -904,6 +908,7 @@ private struct AppListRow: View {
                 .font(.system(size: 13.5, weight: .medium))
                 .foregroundStyle(enabled ? .primary : .secondary)
                 .lineLimit(1)
+                .help(app.path)
             Spacer(minLength: 6)
             if hovering {
                 RemoveButton(action: onRemove)

@@ -18,7 +18,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var profiles: [String] = []
     @Published private(set) var selectedProfile: String?
     @Published private(set) var routingMode: SharedConfig.RoutingMode = .allApps
-    /// Apps added with the picker, by bundle identifier.
+    /// Apps and executables added to the list, keyed by their selection ID.
     @Published private(set) var addedApps: [String: AppEntry] = [:]
     /// The added apps that are switched on.
     @Published private(set) var selectedApps: Set<String> = []
@@ -383,15 +383,14 @@ final class AppModel: ObservableObject {
     }
 
     func isAppEnabled(_ app: AppEntry) -> Bool {
-        selectedApps.contains(app.bundleIdentifier) || selectedApps.contains(app.signingIdentifier)
+        !selectedApps.isDisjoint(with: app.selectionIdentifiers)
     }
 
     func setApp(_ app: AppEntry, enabled: Bool) {
         if enabled {
-            selectedApps.insert(app.bundleIdentifier)
+            selectedApps.insert(app.id)
         } else {
-            selectedApps.remove(app.bundleIdentifier)
-            selectedApps.remove(app.signingIdentifier)
+            selectedApps.subtract(app.selectionIdentifiers)
         }
         saveCurrentSelection()
     }
@@ -416,10 +415,9 @@ final class AppModel: ObservableObject {
         for identifier in identifiers {
             guard let app = addedApps[identifier] else { continue }
             if enabled {
-                selectedApps.insert(app.bundleIdentifier)
+                selectedApps.insert(app.id)
             } else {
-                selectedApps.remove(app.bundleIdentifier)
-                selectedApps.remove(app.signingIdentifier)
+                selectedApps.subtract(app.selectionIdentifiers)
             }
         }
         saveCurrentSelection()
@@ -428,15 +426,13 @@ final class AppModel: ObservableObject {
     func removeApps(_ identifiers: Set<String>) {
         for identifier in identifiers {
             guard let app = addedApps.removeValue(forKey: identifier) else { continue }
-            selectedApps.remove(app.bundleIdentifier)
-            selectedApps.remove(app.signingIdentifier)
+            selectedApps.subtract(app.selectionIdentifiers)
         }
         saveCurrentSelection()
         AppLogger.log("removed \(identifiers.count) app(s)")
     }
 
-    /// Asks before removing apps or websites; `identifiers` are bundle
-    /// identifiers or domains.
+    /// Asks before removing apps or websites by their selection IDs.
     func confirmRemoval(_ kind: ListKind, _ identifiers: Set<String>, then remove: @escaping () -> Void) {
         guard !identifiers.isEmpty else { return }
         let names = identifiers
@@ -462,26 +458,37 @@ final class AppModel: ObservableObject {
     }
 
     func appIcon(_ app: AppEntry) -> NSImage {
-        previewIcons[app.bundleIdentifier] ?? NSWorkspace.shared.icon(forFile: app.path)
+        previewIcons[app.id] ?? NSWorkspace.shared.icon(forFile: app.path)
     }
 
     func showAppPicker() {
         guard !isPreview else { return }
         let panel = NSOpenPanel()
         panel.title = "Add Apps"
-        panel.message = "Choose the apps that use the VPN. SemiVPN only considers the apps you add here."
+        panel.message = "Choose the apps or signed executables that use the VPN."
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
         panel.directoryURL = URL(fileURLWithPath: "/Applications")
-        panel.allowedContentTypes = [.applicationBundle]
+        panel.allowedContentTypes = [.applicationBundle, .unixExecutable]
         Self.present(panel) { [weak self] response in
             guard let self, response == .OK else { return }
+            var rejected: [String] = []
             for url in panel.urls {
-                guard let entry = Self.appEntry(at: url) else { continue }
-                self.addedApps[entry.bundleIdentifier] = entry
-                self.selectedApps.insert(entry.bundleIdentifier)
+                guard let entry = AppEntry.routingEntry(at: url) else {
+                    rejected.append(url.lastPathComponent)
+                    continue
+                }
+                self.addedApps[entry.id] = entry
+                self.selectedApps.insert(entry.id)
             }
             self.saveCurrentSelection()
+            if !rejected.isEmpty {
+                let alert = NSAlert()
+                alert.messageText = "Some Items Couldn’t Be Added"
+                alert.informativeText = "Choose an app bundle or a valid signed executable.\n\n"
+                    + rejected.joined(separator: "\n")
+                Self.run(alert) { _ in }
+            }
         }
     }
 
@@ -575,7 +582,7 @@ final class AppModel: ObservableObject {
     }
 
     func exportApps() {
-        let lines = sortedApps.map { RoutingListFile.AppLine(identifier: $0.bundleIdentifier, enabled: isAppEnabled($0)) }
+        let lines = sortedApps.map { RoutingListFile.AppLine(identifier: $0.id, enabled: isAppEnabled($0)) }
         save(RoutingListFile.text(forApps: lines), suggestedName: "SemiVPN Apps.txt", title: "Export Apps")
     }
 
@@ -591,36 +598,22 @@ final class AppModel: ObservableObject {
                 let url = line.identifier.hasPrefix("/")
                     ? URL(fileURLWithPath: line.identifier)
                     : NSWorkspace.shared.urlForApplication(withBundleIdentifier: line.identifier)
-                guard let url, let entry = Self.appEntry(at: url) else {
-                    problems.append("Not installed: \(line.identifier)")
+                guard let url, let entry = AppEntry.routingEntry(at: url) else {
+                    problems.append("Couldn’t add \(line.identifier). Check that the app or signed executable exists.")
                     continue
                 }
-                if self.addedApps[entry.bundleIdentifier] != nil {
+                if self.addedApps[entry.id] != nil {
                     alreadyListed += 1
                     continue
                 }
-                self.addedApps[entry.bundleIdentifier] = entry
-                if line.enabled { self.selectedApps.insert(entry.bundleIdentifier) }
+                self.addedApps[entry.id] = entry
+                if line.enabled { self.selectedApps.insert(entry.id) }
                 added += 1
             }
             self.saveCurrentSelection()
             AppLogger.log("imported \(added) app(s)")
             Self.showImportSummary(added: added, noun: "app", alreadyListed: alreadyListed, problems: problems)
         }
-    }
-
-    private static func appEntry(at url: URL) -> AppEntry? {
-        guard let bundle = Bundle(url: url), let identifier = bundle.bundleIdentifier else { return nil }
-        let name = (bundle.infoDictionary?["CFBundleDisplayName"] as? String)
-            ?? (bundle.infoDictionary?["CFBundleName"] as? String)
-            ?? url.deletingPathExtension().lastPathComponent
-        return AppEntry(
-            name: name,
-            bundleIdentifier: identifier,
-            signingIdentifier: identifier,
-            path: url.path,
-            designatedRequirement: AppCodeSignature.designatedRequirement(for: url)
-        )
     }
 
     private func save(_ text: String, suggestedName: String, title: String) {
@@ -901,7 +894,7 @@ final class AppModel: ObservableObject {
             selectedProfile = selection.profileName
             routingMode = selection.routingMode
             addedApps = Dictionary(
-                selection.appEntries.map { ($0.bundleIdentifier, $0) },
+                selection.appEntries.map { ($0.id, $0) },
                 uniquingKeysWith: { first, _ in first }
             )
             selectedApps = Set(selection.appIdentifiers)
@@ -994,10 +987,10 @@ final class AppModel: ObservableObject {
         previewMeta = Dictionary(uniqueKeysWithValues: preview.profiles.map { ($0.name, $0.meta) })
         selectedProfile = profiles.first
         routingMode = preview.routingMode
-        addedApps = Dictionary(uniqueKeysWithValues: preview.apps.map { ($0.entry.bundleIdentifier, $0.entry) })
-        selectedApps = Set(preview.apps.filter(\.enabled).map(\.entry.bundleIdentifier))
+        addedApps = Dictionary(uniqueKeysWithValues: preview.apps.map { ($0.entry.id, $0.entry) })
+        selectedApps = Set(preview.apps.filter(\.enabled).map(\.entry.id))
         previewIcons = Dictionary(uniqueKeysWithValues: preview.apps.map {
-            ($0.entry.bundleIdentifier, NSWorkspace.shared.icon(forFile: $0.entry.path))
+            ($0.entry.id, NSWorkspace.shared.icon(forFile: $0.entry.path))
         })
         domains = preview.domains.map(\.name)
         subdomainDomains = Set(preview.domains.filter(\.subdomains).map(\.name))

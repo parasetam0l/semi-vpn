@@ -712,10 +712,8 @@ final class VPNManager: ObservableObject {
         let selected = selection.routingMode.requiresSelectedApps
             ? Set(selection.appIdentifiers)
             : []
-        let entries = selection.appEntries.filter {
-            selected.contains($0.bundleIdentifier) || selected.contains($0.signingIdentifier)
-        }
-        let represented = Set(entries.flatMap { [$0.bundleIdentifier, $0.signingIdentifier] })
+        let entries = selection.appEntries.filter { !selected.isDisjoint(with: $0.selectionIdentifiers) }
+        let represented = Set(entries.flatMap(\.selectionIdentifiers))
         let missing = selected.subtracting(represented)
         if !missing.isEmpty {
             throw NSError(domain: "com.semivpn.app", code: 4,
@@ -724,26 +722,9 @@ final class VPNManager: ObservableObject {
 
         var rules: [NEAppRule] = []
         for entry in entries {
-            // Resolve the current signature on every connection attempt. This
-            // matters for ad-hoc test apps and for apps that have updated
-            // since they were added to the list.
-            let currentRequirement = entry.path.isEmpty
-                ? nil
-                : AppCodeSignature.designatedRequirement(for: URL(fileURLWithPath: entry.path))
-            let requirement = currentRequirement ?? entry.designatedRequirement
-            guard let requirement, !requirement.isEmpty else {
-                throw NSError(domain: "com.semivpn.app", code: 5,
-                              userInfo: [NSLocalizedDescriptionKey: "Could not read the code signature for \(entry.name). Remove and add it again."])
-            }
-
-            let signingIdentifier = entry.signingIdentifier.isEmpty
-                ? entry.bundleIdentifier
-                : entry.signingIdentifier
-            rules.append(NEAppRule(
-                signingIdentifier: signingIdentifier,
-                designatedRequirement: requirement
-            ))
-            AppLogger.log("start: app rule \(entry.name) id=\(signingIdentifier)")
+            let rule = try entry.makeVPNRule()
+            rules.append(rule)
+            AppLogger.log("start: app rule \(entry.name) id=\(rule.matchSigningIdentifier)")
         }
 
         // SemiProxy carries the browser's listed websites, and it looks up

@@ -76,7 +76,7 @@ enum UISnapshots {
             Screen(name: "window-pending-apps", width: 400, height: 760) {
                 var preview = sample(status: .connected, mode: .selectedAppsAndBrowser, list: .apps)
                 // The tunnel runs with one app fewer than now switched on.
-                let enabled = preview.apps.filter(\.enabled).map(\.entry.bundleIdentifier)
+                let enabled = preview.apps.filter(\.enabled).map(\.entry.id)
                 preview.appliedRouting = .init(profileName: "gobritanya.ovpn", routingMode: .selectedAppsAndBrowser,
                                                appIdentifiers: Array(enabled.dropFirst()))
                 return window(AppModel(preview: preview))

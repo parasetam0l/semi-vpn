@@ -9,7 +9,7 @@ import Foundation
 ///
 ///     com.example.App          an app, by bundle identifier
 ///     com.example.Other off    in the list, but switched off
-///     /Applications/Some.app   an app by path also works on import
+///     /Applications/Some.app   an app or executable by absolute path
 public enum RoutingListFile {
     public struct Result<Entry> {
         public var entries: [Entry]
@@ -18,7 +18,7 @@ public enum RoutingListFile {
     }
 
     public struct AppLine: Equatable {
-        /// A bundle identifier, or the path of an .app bundle.
+        /// A bundle identifier or the absolute path of an app or executable.
         public var identifier: String
         public var enabled: Bool
 
@@ -66,16 +66,21 @@ public enum RoutingListFile {
     public static func apps(from text: String) -> Result<AppLine> {
         var result = Result<AppLine>(entries: [], rejected: [])
         for (number, line) in contentLines(text) {
-            // A path may contain spaces: it runs to the end of ".app".
-            if line.hasPrefix("/"), let end = line.range(of: ".app", options: .caseInsensitive) {
-                let path = String(line[..<end.upperBound])
-                let words = line[end.upperBound...].split(whereSeparator: \.isWhitespace).map(String.init)
-                result.entries.append(AppLine(identifier: path, enabled: !isSwitchedOff(words)))
+            if line.hasPrefix("/") {
+                let lastWord = line.split(whereSeparator: \.isWhitespace).last.map(String.init) ?? ""
+                let enabled = !isSwitchedOff([lastWord])
+                let path = enabled ? line : String(line.dropLast(lastWord.count)).trimmingCharacters(in: .whitespaces)
+                result.entries.append(AppLine(identifier: path, enabled: enabled))
                 continue
             }
             var words = line.split(whereSeparator: \.isWhitespace).map(String.init)
             let identifier = words.removeFirst()
-            guard identifier.contains("."), !identifier.hasPrefix("/"),
+            if identifier.hasPrefix("file://"), let url = URL(string: identifier),
+               url.host?.isEmpty != false, url.path.hasPrefix("/") {
+                result.entries.append(AppLine(identifier: url.path, enabled: !isSwitchedOff(words)))
+                continue
+            }
+            guard identifier.contains("."),
                   identifier.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "." || $0 == "-" || $0 == "_" }) else {
                 result.rejected.append((number, line))
                 continue
@@ -88,10 +93,13 @@ public enum RoutingListFile {
     public static func text(forApps apps: [AppLine]) -> String {
         var lines = [
             "# SemiVPN apps",
-            "# One bundle identifier per line; \"off\" keeps an app switched off.",
+            "# One bundle identifier or file URL per line. Add \"off\" to switch an entry off.",
         ]
         for app in apps {
-            lines.append(app.identifier + (app.enabled ? "" : " off"))
+            // File URLs keep spaces, comment characters and trailing status words in paths unambiguous.
+            let identifier = app.identifier.hasPrefix("/")
+                ? URL(fileURLWithPath: app.identifier).absoluteString : app.identifier
+            lines.append(identifier + (app.enabled ? "" : " off"))
         }
         return lines.joined(separator: "\n") + "\n"
     }

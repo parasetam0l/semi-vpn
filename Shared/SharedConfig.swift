@@ -859,23 +859,30 @@ enum ProfileKeychain {
     }
 }
 
-/// An application added to the per-app routing list.
+/// An application or signed executable added to the per-app routing list.
 public struct AppEntry: Identifiable, Codable, Hashable {
-    public var id: String { bundleIdentifier }
+    public var id: String { bundleIdentifier ?? path }
     public var name: String
-    public var bundleIdentifier: String
+    public var bundleIdentifier: String?
     public var signingIdentifier: String
     public var path: String
     /// The macOS code-signing designated requirement used by NEAppRule.
     /// Optional for backwards compatibility with older selection files.
     public var designatedRequirement: String?
 
-    public init(name: String, bundleIdentifier: String, signingIdentifier: String, path: String,
+    public init(name: String, bundleIdentifier: String?, signingIdentifier: String, path: String,
                 designatedRequirement: String? = nil) {
         self.name = name
         self.bundleIdentifier = bundleIdentifier
         self.signingIdentifier = signingIdentifier
         self.path = path
         self.designatedRequirement = designatedRequirement
+    }
+
+    /// Older selections can also refer to app bundles by signing identifier.
+    /// Executables use their path so two copies can be selected independently.
+    public var selectionIdentifiers: Set<String> {
+        guard let bundleIdentifier else { return [path] }
+        return [bundleIdentifier, signingIdentifier]
     }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import MachO.dyld.utils
 import NetworkExtension
 import Security
 
@@ -48,21 +49,39 @@ enum AppCodeSignature {
 
 extension AppEntry {
     static func routingEntry(at url: URL) -> AppEntry? {
-        if let bundle = Bundle(url: url), let identifier = bundle.bundleIdentifier {
+        guard url.isFileURL else { return nil }
+        let file = url.resolvingSymlinksInPath().standardizedFileURL
+        if file.pathExtension.lowercased() == "app",
+           let bundle = Bundle(url: file), let identifier = bundle.bundleIdentifier,
+           let executable = bundle.executableURL, isApplicationBinary(executable) {
             let name = (bundle.infoDictionary?["CFBundleDisplayName"] as? String)
                 ?? (bundle.infoDictionary?["CFBundleName"] as? String)
-                ?? url.deletingPathExtension().lastPathComponent
+                ?? file.deletingPathExtension().lastPathComponent
             return AppEntry(name: name, bundleIdentifier: identifier, signingIdentifier: identifier,
-                            path: url.path, designatedRequirement: AppCodeSignature.designatedRequirement(for: url))
+                            path: file.path, designatedRequirement: AppCodeSignature.designatedRequirement(for: file))
         }
 
-        let executable = url.resolvingSymlinksInPath().standardizedFileURL
-        guard (try? executable.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
-              FileManager.default.isExecutableFile(atPath: executable.path),
-              let signature = AppCodeSignature.executableSignature(at: executable) else { return nil }
-        return AppEntry(name: executable.lastPathComponent, bundleIdentifier: nil,
-                        signingIdentifier: signature.identifier, path: executable.path,
+        guard isApplicationBinary(file),
+              let signature = AppCodeSignature.executableSignature(at: file) else { return nil }
+        return AppEntry(name: file.lastPathComponent, bundleIdentifier: nil,
+                        signingIdentifier: signature.identifier, path: file.path,
                         designatedRequirement: signature.requirement)
+    }
+
+    private static func isApplicationBinary(_ url: URL) -> Bool {
+        guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+              FileManager.default.isExecutableFile(atPath: url.path) else { return false }
+
+        var isExecutable = false
+        let result = macho_for_each_slice(url.path) { header, _, size, stop in
+            // A universal archive can contain non-Mach-O slices, such as static libraries.
+            if size >= MemoryLayout<mach_header>.size, macho_arch_name_for_mach_header(header) != nil,
+               header.pointee.filetype == MH_EXECUTE {
+                isExecutable = true
+                stop.pointee = true
+            }
+        }
+        return result == 0 && isExecutable
     }
 
     func makeVPNRule() throws -> NEAppRule {

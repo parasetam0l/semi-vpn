@@ -472,24 +472,32 @@ final class AppModel: ObservableObject {
         panel.allowedContentTypes = [.applicationBundle, .unixExecutable]
         Self.present(panel) { [weak self] response in
             guard let self, response == .OK else { return }
-            var rejected: [String] = []
-            for url in panel.urls {
-                guard let entry = AppEntry.routingEntry(at: url) else {
-                    rejected.append(url.lastPathComponent)
-                    continue
-                }
-                self.addedApps[entry.id] = entry
-                self.selectedApps.insert(entry.id)
-            }
-            self.saveCurrentSelection()
-            if !rejected.isEmpty {
-                let alert = NSAlert()
-                alert.messageText = "Some Items Couldn’t Be Added"
-                alert.informativeText = "Choose an app bundle or a valid signed executable.\n\n"
-                    + rejected.joined(separator: "\n")
-                Self.run(alert) { _ in }
-            }
+            self.addApps(at: panel.urls)
         }
+    }
+
+    @discardableResult
+    func addApps(at urls: [URL]) -> Bool {
+        guard !isPreview else { return false }
+        var rejected: [String] = []
+        for url in urls {
+            guard let entry = AppEntry.routingEntry(at: url) else {
+                rejected.append(url.lastPathComponent)
+                continue
+            }
+            addedApps[entry.id] = entry
+            selectedApps.insert(entry.id)
+        }
+        let added = rejected.count < urls.count
+        if added { saveCurrentSelection() }
+        if !rejected.isEmpty {
+            let alert = NSAlert()
+            alert.messageText = "Some Items Couldn’t Be Added"
+            alert.informativeText = "Choose a Mac app (.app) or a signed Mac executable.\n\n"
+                + rejected.joined(separator: "\n")
+            Self.run(alert) { _ in }
+        }
+        return added
     }
 
     // MARK: - Websites

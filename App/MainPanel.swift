@@ -1,4 +1,5 @@
 import AppKit
+import CoreTransferable
 import SwiftUI
 
 // MARK: - Window
@@ -623,6 +624,7 @@ private struct RoutedList: View {
     @ObservedObject private var extensionMonitor = ExtensionMonitor.shared
     @State private var selection: Set<String> = []
     @State private var addError: String?
+    @State private var appDropTargeted = false
 
     private var kind: AppModel.ListKind { model.shownListKind ?? .websites }
     private var query: String { model.listSearch }
@@ -760,8 +762,22 @@ private struct RoutedList: View {
         return model.domains.filter { $0.contains(needle) || $0.contains(text) }
     }
 
+    @ViewBuilder
     private var list: some View {
-        List(selection: $selection) {
+        if kind == .apps {
+            listContent.dropDestination(for: DroppedAppFile.self) { files, _ in
+                let added = model.addApps(at: files.map(\.url))
+                if added { model.listSearch = "" }
+                return added
+            } isTargeted: { appDropTargeted = $0 }
+        } else {
+            listContent
+        }
+    }
+
+    private var listContent: some View {
+        let showsDropOutline = kind == .apps && appDropTargeted
+        return List(selection: $selection) {
             if kind == .apps {
                 let apps = filteredApps
                 ForEach(apps) { app in
@@ -783,7 +799,9 @@ private struct RoutedList: View {
         .background(onGlass ? Color.clear : SemiTheme.panel)
         .clipShape(RoundedRectangle(cornerRadius: onGlass ? 12 : 10, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
-            .strokeBorder(SemiTheme.line, lineWidth: onGlass ? 0 : 0.5))
+            .strokeBorder(showsDropOutline ? SemiTheme.brand : SemiTheme.line,
+                          lineWidth: showsDropOutline ? 2 : (onGlass ? 0 : 0.5))
+            .allowsHitTesting(false))
         .overlay { emptyState }
         .frame(minHeight: 160, maxHeight: .infinity)
         .contextMenu(forSelectionType: String.self) { items in
@@ -810,7 +828,7 @@ private struct RoutedList: View {
                 Text(kind == .apps ? "No apps yet" : "No websites yet")
                     .font(.system(size: 13, weight: .medium))
                 Text(kind == .apps
-                     ? "Add the apps that should use the VPN, or import a list."
+                     ? "Drop apps or signed executables here, or use Add Apps."
                      : "Type a website above, add one from the browser extension, or import a list.")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
@@ -886,6 +904,19 @@ private struct RoutedList: View {
                 model.removeDomains(items)
             }
             selection.subtract(items)
+        }
+    }
+}
+
+private struct DroppedAppFile: Transferable {
+    let url: URL
+
+    static var transferRepresentation: some TransferRepresentation {
+        // Read Finder's URL so the rule refers to the original file on disk.
+        DataRepresentation(importedContentType: .fileURL) { data in
+            guard let url = URL(dataRepresentation: data, relativeTo: nil), url.isFileURL,
+                  let pathURL = (url as NSURL).filePathURL else { throw CocoaError(.fileReadUnsupportedScheme) }
+            return DroppedAppFile(url: pathURL)
         }
     }
 }
